@@ -5,6 +5,10 @@ from openai import OpenAI
 import imagix_openai as adapter
 ROOT=pathlib.Path(__file__).resolve().parents[1]
 PASS=os.getenv("AIRSPIN_ACCESS_CODE","")
+LIMIT=20
+COUNT=0
+DAY=""
+ROLES={"PETRA":"executive coordinator","NOVA":"creative companion","ATLAS":"research guide","VECTOR":"engineering assistant","SCRIBE":"knowledge organizer","SENTINEL":"risk reviewer"}
 KEY=os.getenv("OPENAI_API_KEY","")
 LOCK=threading.Lock()
 LAST=0
@@ -18,27 +22,32 @@ class Handler(BaseHTTPRequestHandler):
   path=urlsplit(self.path).path
   if path in ("/","/index.html"):return self.respond(200,(ROOT/"airspin/index.html").read_bytes(),"text/html; charset=utf-8")
   if path=="/assets/eb_pwon.gif":return self.respond(200,(ROOT/"assets/eb_pwon.gif").read_bytes(),"image/gif")
-  if path=="/health":return self.json(200,{"version":"2.1"})
+  if path=="/health":return self.json(200,{"version":"2.2"})
   if path=="/api/status":
    state="unavailable"
    try:
     with urllib.request.urlopen("http://imagix-openai.railway.internal:9001/api/status",timeout=3) as r:
      if json.load(r).get("version")=="2.0":state="online"
    except Exception:pass
-   return self.json(200,{"gateway":state,"voice":"protected" if PASS and KEY else "not configured"})
+   return self.json(200,{"gateway":state,"voice":"limited" if KEY else "not configured"})
   self.json(404,{"error":"Not found"})
  def do_POST(self):
-  global LAST
+  global LAST,COUNT,DAY
   if urlsplit(self.path).path!="/api/voice":return self.json(404,{"error":"Not found"})
-  if not PASS or not KEY:return self.json(503,{"error":"Private voice access is not configured"})
-  if not hmac.compare_digest(self.headers.get("X-Access-Code",""),PASS):return self.json(403,{"error":"Invalid access code"})
+  if not KEY:return self.json(503,{"error":"Voice is not configured"})
+  if self.headers.get("Origin") and self.headers.get("Origin")!="https://"+self.headers.get("Host",""):return self.json(403,{"error":"Origin not allowed"})
   try:n=int(self.headers.get("Content-Length","0"))
   except ValueError:return self.json(400,{"error":"Invalid length"})
   if not 0<n<=1000000:return self.json(413,{"error":"Request too large"})
   if not LOCK.acquire(False):return self.json(429,{"error":"Voice turn busy"})
   try:
    if time.monotonic()-LAST<8:return self.json(429,{"error":"Please allow 8 seconds between turns"})
-   LAST=time.monotonic();body=self.rfile.read(n)
+   day=time.strftime("%Y-%m-%d",time.gmtime())
+   if DAY!=day:DAY=day;COUNT=0
+   if COUNT>=LIMIT:return self.json(429,{"error":"Daily laboratory voice allowance exhausted"})
+   COUNT+=1;LAST=time.monotonic();body=self.rfile.read(n)
+   role=self.headers.get("X-Personality","PETRA")
+   if role not in ROLES:role="PETRA"
    client=OpenAI(api_key=KEY,timeout=25,max_retries=0)
    if self.headers.get("Content-Type","").startswith("application/json"):
     text=json.loads(body).get("text","")
@@ -47,12 +56,12 @@ class Handler(BaseHTTPRequestHandler):
     pcm=subprocess.run(["ffmpeg","-nostdin","-loglevel","error","-i","pipe:0","-t","8","-f","s16le","-ar","16000","-ac","1","pipe:1"],input=body,stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=12,check=True).stdout
     text=client.audio.transcriptions.create(model=adapter.STT,file=("utterance.wav",adapter.wav_bytes(pcm),"audio/wav")).text[:500]
    # Separate protected browser test path, not a physical device protocol turn.
-   result=client.responses.create(model=os.getenv("AIRSPIN_TEXT_MODEL","gpt-5-mini"),input=[{"role":"developer","content":adapter.INSTRUCTIONS},{"role":"user","content":json.dumps({"recent":HISTORY[-4:],"request":text})}],max_output_tokens=300)
+   result=client.responses.create(model=os.getenv("AIRSPIN_TEXT_MODEL","gpt-5-mini"),input=[{"role":"developer","content":adapter.INSTRUCTIONS+" Adopt the name "+role+" and role "+ROLES[role]+". This is a simulated personality, not a connected external agent."},{"role":"user","content":json.dumps({"request":text})}],max_output_tokens=300)
    answer=result.output_text[:1500]
    if not answer:raise ValueError("empty response")
    speech=client.audio.speech.create(model=os.getenv("AIRSPIN_TTS_MODEL","gpt-4o-mini-tts"),voice="alloy",input=answer,response_format="opus")
    data=speech.content
-   HISTORY.append({"user":text,"assistant":answer});del HISTORY[:-4]
+   # Public test: do not share conversation memory between visitors.
    self.json(200,{"answer":answer,"audio":base64.b64encode(data).decode()})
   except Exception as e:self.json(502,{"error":"Voice test failed: "+type(e).__name__})
   finally:LOCK.release()
