@@ -1,9 +1,14 @@
+from PIL import Image
 import base64, hmac, io, json, os, pathlib, subprocess, threading, time, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
 from openai import OpenAI
 import imagix_openai as adapter
 ROOT=pathlib.Path(__file__).resolve().parents[1]
+FRAMES=[]
+with Image.open(ROOT/"assets/eb_pwon.gif") as gif:
+ for i in range(gif.n_frames):
+  gif.seek(i);buf=io.BytesIO();gif.convert("RGBA").save(buf,format="PNG");FRAMES.append((buf.getvalue(),int(gif.info.get("duration",40))))
 PASS=os.getenv("AIRSPIN_ACCESS_CODE","")
 LIMIT=20
 COUNT=0
@@ -22,7 +27,12 @@ class Handler(BaseHTTPRequestHandler):
   path=urlsplit(self.path).path
   if path in ("/","/index.html"):return self.respond(200,(ROOT/"airspin/index.html").read_bytes(),"text/html; charset=utf-8")
   if path=="/assets/eb_pwon.gif":return self.respond(200,(ROOT/"assets/eb_pwon.gif").read_bytes(),"image/gif")
-  if path=="/health":return self.json(200,{"version":"2.3"})
+  if path=="/health":return self.json(200,{"version":"2.1.1","original_frames":len(FRAMES)})
+  if path=="/api/original-frames":return self.json(200,{"frames":[{"url":"/original-frame/"+str(i),"duration":f[1]} for i,f in enumerate(FRAMES)]})
+  if path.startswith("/original-frame/"):
+   try:
+    i=int(path.rsplit("/",1)[1]);assert 0<=i<len(FRAMES);return self.respond(200,FRAMES[i][0],"image/png")
+   except (ValueError,AssertionError):return self.json(404,{"error":"Frame not found"})
   if path=="/api/status":
    state="unavailable"
    try:
