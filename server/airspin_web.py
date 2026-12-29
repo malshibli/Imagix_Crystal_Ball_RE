@@ -22,7 +22,7 @@ class Handler(BaseHTTPRequestHandler):
   path=urlsplit(self.path).path
   if path in ("/","/index.html"):return self.respond(200,(ROOT/"airspin/index.html").read_bytes(),"text/html; charset=utf-8")
   if path=="/assets/eb_pwon.gif":return self.respond(200,(ROOT/"assets/eb_pwon.gif").read_bytes(),"image/gif")
-  if path=="/health":return self.json(200,{"version":"2.2"})
+  if path=="/health":return self.json(200,{"version":"2.3"})
   if path=="/api/status":
    state="unavailable"
    try:
@@ -56,7 +56,7 @@ class Handler(BaseHTTPRequestHandler):
     pcm=subprocess.run(["ffmpeg","-nostdin","-loglevel","error","-i","pipe:0","-t","8","-f","s16le","-ar","16000","-ac","1","pipe:1"],input=body,stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=12,check=True).stdout
     text=client.audio.transcriptions.create(model=adapter.STT,file=("utterance.wav",adapter.wav_bytes(pcm),"audio/wav")).text[:500]
    # Separate protected browser test path, not a physical device protocol turn.
-   result=client.responses.create(model=os.getenv("AIRSPIN_TEXT_MODEL","gpt-5-mini"),input=[{"role":"developer","content":adapter.INSTRUCTIONS+" Adopt the name "+role+" and role "+ROLES[role]+". This is a simulated personality, not a connected external agent."},{"role":"user","content":json.dumps({"request":text})}],max_output_tokens=300)
+   result=client.responses.create(model=os.getenv("AIRSPIN_TEXT_MODEL","gpt-5.4-mini"),input=[{"role":"developer","content":adapter.INSTRUCTIONS+" Adopt the name "+role+" and role "+ROLES[role]+". This is a simulated personality, not a connected external agent."},{"role":"user","content":json.dumps({"request":text})}],max_output_tokens=300)
    answer=result.output_text[:1500]
    if not answer:raise ValueError("empty response")
    speech=client.audio.speech.create(model=os.getenv("AIRSPIN_TTS_MODEL","gpt-4o-mini-tts"),voice="alloy",input=answer,response_format="opus")
