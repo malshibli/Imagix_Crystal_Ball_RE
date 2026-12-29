@@ -5,10 +5,45 @@ from urllib.parse import urlsplit
 from openai import OpenAI
 import imagix_openai as adapter
 ROOT=pathlib.Path(__file__).resolve().parents[1]
-FRAMES=[]
+# Keep the original asset intact. Select a stable contiguous interval by
+# foreground coverage and similarity to a representative character frame.
+from PIL import ImageChops, ImageOps, ImageStat
+SOURCE=[]
 with Image.open(ROOT/"assets/eb_pwon.gif") as gif:
  for i in range(gif.n_frames):
-  gif.seek(i);buf=io.BytesIO();gif.convert("RGBA").save(buf,format="PNG");FRAMES.append((buf.getvalue(),int(gif.info.get("duration",40))))
+  gif.seek(i)
+  rgba=gif.convert("RGBA")
+  rgb=Image.new("RGB",rgba.size);rgb.paste(rgba,mask=rgba.getchannel("A"))
+  gray=rgb.convert("L")
+  mask=gray.point(lambda x:255 if x>24 else 0)
+  bbox=mask.getbbox()
+  if not bbox:continue
+  w,h=rgb.size;x0,y0,x1,y1=bbox
+  coverage=mask.histogram()[255]/(w*h)
+  span=max((x1-x0)/w,(y1-y0)/h)
+  thumb=rgb.resize((48,48),Image.Resampling.BOX)
+  SOURCE.append((i,rgb,int(gif.info.get("duration",40)),coverage,span,thumb))
+if not SOURCE:raise RuntimeError("Original animation is empty")
+# Reject extreme size and fill. Select a central exemplar among plausible poses.
+candidates=[x for x in SOURCE if .025<=x[3]<=.34 and .42<=x[4]<=.96]
+if not candidates:candidates=sorted(SOURCE,key=lambda x:abs(x[3]-.15)+abs(x[4]-.7))[:1]
+def diff(a,b):
+ return sum(ImageStat.Stat(ImageChops.difference(a[5],b[5])).mean)/3
+sample=candidates[::max(1,len(candidates)//50)]
+anchor=min(sample,key=lambda a:sum(diff(a,b) for b in sample)/len(sample)+35*abs(a[3]-.15))
+near=[x for x in candidates if abs(x[3]-anchor[3])<=max(.025,anchor[3]*.32) and abs(x[4]-anchor[4])<=.12 and diff(x,anchor)<=15]
+runs=[]
+for x in near:
+ if not runs or x[0]!=runs[-1][-1][0]+1:runs.append([])
+ runs[-1].append(x)
+run=max(runs,key=lambda q:(len(q),-min(diff(x,anchor) for x in q))) if runs else [anchor]
+run=run[:48]
+# Use the same original canvas size; no per-frame zoom or synthetic character.
+FRAMES=[]
+for x in run:
+ buf=io.BytesIO();x[1].save(buf,format="PNG");FRAMES.append((buf.getvalue(),max(40,min(200,x[2]))))
+IDLE=min(range(len(run)),key=lambda i:diff(run[i],anchor))
+print("Original stable frame selection:",len(FRAMES),"of",len(SOURCE),"idle",IDLE,flush=True)
 PASS=os.getenv("AIRSPIN_ACCESS_CODE","")
 LIMIT=20
 COUNT=0
@@ -27,8 +62,8 @@ class Handler(BaseHTTPRequestHandler):
   path=urlsplit(self.path).path
   if path in ("/","/index.html"):return self.respond(200,(ROOT/"airspin/index.html").read_bytes(),"text/html; charset=utf-8")
   if path=="/assets/eb_pwon.gif":return self.respond(200,(ROOT/"assets/eb_pwon.gif").read_bytes(),"image/gif")
-  if path=="/health":return self.json(200,{"version":"2.1.1","original_frames":len(FRAMES)})
-  if path=="/api/original-frames":return self.json(200,{"frames":[{"url":"/original-frame/"+str(i),"duration":f[1]} for i,f in enumerate(FRAMES)]})
+  if path=="/health":return self.json(200,{"version":"2.1.2","original_frames":len(FRAMES),"source_frames":len(SOURCE)})
+  if path=="/api/original-frames":return self.json(200,{"idle":IDLE,"source_count":len(SOURCE),"frames":[{"url":"/original-frame/"+str(i),"duration":f[1]} for i,f in enumerate(FRAMES)]})
   if path.startswith("/original-frame/"):
    try:
     i=int(path.rsplit("/",1)[1]);assert 0<=i<len(FRAMES);return self.respond(200,FRAMES[i][0],"image/png")
@@ -66,8 +101,8 @@ class Handler(BaseHTTPRequestHandler):
     pcm=subprocess.run(["ffmpeg","-nostdin","-loglevel","error","-i","pipe:0","-t","8","-f","s16le","-ar","16000","-ac","1","pipe:1"],input=body,stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=12,check=True).stdout
     text=client.audio.transcriptions.create(model=adapter.STT,file=("utterance.wav",adapter.wav_bytes(pcm),"audio/wav")).text[:500]
    # Separate protected browser test path, not a physical device protocol turn.
-   result=client.responses.create(model=os.getenv("AIRSPIN_TEXT_MODEL","gpt-5.4-mini"),input=[{"role":"developer","content":adapter.INSTRUCTIONS+" Adopt the name "+role+" and role "+ROLES[role]+". This is a simulated personality, not a connected external agent."},{"role":"user","content":json.dumps({"request":text})}],max_output_tokens=300)
-   answer=result.output_text[:1500]
+   result=client.responses.create(model=os.getenv("AIRSPIN_TEXT_MODEL","gpt-5.4-mini"),input=[{"role":"developer","content":adapter.INSTRUCTIONS+" Adopt the name "+role+" and role "+ROLES[role]+". This is a simulated personality, not a connected external agent. Respond in plain spoken text without Markdown."},{"role":"user","content":json.dumps({"request":text})}],max_output_tokens=300)
+   answer=result.output_text[:1500].replace("**","").replace("### ","")
    if not answer:raise ValueError("empty response")
    speech=client.audio.speech.create(model=os.getenv("AIRSPIN_TTS_MODEL","gpt-4o-mini-tts"),voice="alloy",input=answer,response_format="opus")
    data=speech.content
