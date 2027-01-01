@@ -44,6 +44,12 @@ for x in run:
  buf=io.BytesIO();x[1].save(buf,format="PNG");FRAMES.append((buf.getvalue(),max(40,min(200,x[2]))))
 IDLE=min(range(len(run)),key=lambda i:diff(run[i],anchor))
 print("Original stable frame selection:",len(FRAMES),"of",len(SOURCE),"idle",IDLE,flush=True)
+# Preserve every original startup frame up to the selected stable pose.
+BOOT=[]
+with Image.open(ROOT/"assets/eb_pwon.gif") as gif:
+ for i in range(run[IDLE][0]+1):
+  gif.seek(i);buf=io.BytesIO();gif.convert("RGBA").save(buf,format="PNG")
+  BOOT.append((buf.getvalue(),max(20,min(250,int(gif.info.get("duration",40))))))
 PASS=os.getenv("AIRSPIN_ACCESS_CODE","")
 LIMIT=20
 COUNT=0
@@ -62,7 +68,12 @@ class Handler(BaseHTTPRequestHandler):
   path=urlsplit(self.path).path
   if path in ("/","/index.html"):return self.respond(200,(ROOT/"airspin/index.html").read_bytes(),"text/html; charset=utf-8")
   if path=="/assets/eb_pwon.gif":return self.respond(200,(ROOT/"assets/eb_pwon.gif").read_bytes(),"image/gif")
-  if path=="/health":return self.json(200,{"version":"2.1.2","original_frames":len(FRAMES),"source_frames":len(SOURCE)})
+  if path=="/health":return self.json(200,{"version":"2.1.3","original_frames":len(FRAMES),"source_frames":len(SOURCE)})
+  if path=="/api/boot-frames":return self.json(200,{"frames":[{"url":"/boot-frame/"+str(i),"duration":f[1]} for i,f in enumerate(BOOT)]})
+  if path.startswith("/boot-frame/"):
+   try:
+    i=int(path.rsplit("/",1)[1]);assert 0<=i<len(BOOT);return self.respond(200,BOOT[i][0],"image/png")
+   except (ValueError,AssertionError):return self.json(404,{"error":"Frame not found"})
   if path=="/api/original-frames":return self.json(200,{"idle":IDLE,"source_count":len(SOURCE),"frames":[{"url":"/original-frame/"+str(i),"duration":f[1]} for i,f in enumerate(FRAMES)]})
   if path.startswith("/original-frame/"):
    try:
