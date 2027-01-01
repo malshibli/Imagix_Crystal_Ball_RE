@@ -68,7 +68,7 @@ class Handler(BaseHTTPRequestHandler):
   path=urlsplit(self.path).path
   if path in ("/","/index.html"):return self.respond(200,(ROOT/"airspin/index.html").read_bytes(),"text/html; charset=utf-8")
   if path=="/assets/eb_pwon.gif":return self.respond(200,(ROOT/"assets/eb_pwon.gif").read_bytes(),"image/gif")
-  if path=="/health":return self.json(200,{"version":"2.1.3","original_frames":len(FRAMES),"source_frames":len(SOURCE)})
+  if path=="/health":return self.json(200,{"version":"2.1.4","original_frames":len(FRAMES),"source_frames":len(SOURCE)})
   if path=="/api/boot-frames":return self.json(200,{"frames":[{"url":"/boot-frame/"+str(i),"duration":f[1]} for i,f in enumerate(BOOT)]})
   if path.startswith("/boot-frame/"):
    try:
